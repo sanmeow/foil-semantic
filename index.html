@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>foil-semantic-uv — 瀏覽器 WebGPU AI 語意分件拆 UV 工具</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="./style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./three/three.module.min.js",
+        "three/addons/": "./three/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-title">foil <span>Semantic UV</span></div>
+        <span class="privacy-pill" data-i18n="privacy">100% 瀏覽器本地 AI + WASM · 模型不上傳伺服器</span>
+        <span class="backend-pill" id="backendBadge">AI: Detecting WebGPU…</span>
+      </div>
+      <div class="btn-row">
+        <button id="langBtn" type="button">繁中 / EN</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="intro">
+      <p data-i18n="subtitle">先用瀏覽器本地 DINOv2 (WebGPU / WASM 自動切換) 多視角辨識 3D 語意部位邊界，再鎖定 forcedSeams 交由 foil WebAssembly 展開 0 跨區漏色的乾淨 UV 圖集。</p>
+    </section>
+
+    <section class="drop-card" id="dropZone">
+      <div class="drop-copy">
+        <strong data-i18n="dropTitle">拖放 3D 檔案到這裡（支援 .glb / .gltf / .obj / .stl）</strong>
+        <span data-i18n="dropHint">或點右側按鈕選取本機檔案／載入內建 CC0 示範模型</span>
+      </div>
+      <div class="btn-row">
+        <label class="btn-upload primary">
+          <span data-i18n="chooseFile">選擇 3D 檔案</span>
+          <input id="fileInput" type="file" accept=".glb,.gltf,.obj,.stl" />
+        </label>
+        <button type="button" class="active" data-sample="spot" data-i18n="sampleSpot">示範：Spot 小牛</button>
+        <button type="button" data-sample="suzanne" data-i18n="sampleSuzanne">示範：猴頭</button>
+        <button type="button" data-sample="torus" data-i18n="sampleTorus">示範：環面</button>
+      </div>
+    </section>
+
+    <div class="warn-banner" id="bigMeshBanner">
+      <span id="bigMeshText">這個模型面數較高，建議先用快速模式預覽。</span>
+      <div class="btn-row">
+        <button type="button" class="primary" id="runFastBigBtn" data-i18n="bigFast">用快速模式展開 (推薦)</button>
+        <button type="button" id="runFullBigBtn" data-i18n="bigFull">仍以完整模式展開</button>
+      </div>
+    </div>
+
+    <section class="workspace">
+      <div class="ws-toolbar">
+        <div class="btn-row" id="viewModes">
+          <button type="button" class="active" data-mode="semantic_islands" data-i18n="modeSemIslands">語意 UV 一島一色</button>
+          <button type="button" data-mode="semantic_parts" data-i18n="modeParts">AI 語意分件部位</button>
+          <button type="button" data-mode="baseline_islands" data-i18n="modeBaseline">純幾何 foil 對照</button>
+          <button type="button" data-mode="checker" data-i18n="modeChecker">純棋盤格</button>
+        </div>
+        <div class="btn-row">
+          <label class="chk">
+            <input type="checkbox" id="seamToggle" checked />
+            <span data-i18n="showSeams">顯示紅線接縫</span>
+          </label>
+          <button type="button" id="resetCamBtn" data-i18n="resetCam">重設視角</button>
+        </div>
+      </div>
+
+      <div class="panes">
+        <div class="pane">
+          <div class="pane-head">
+            <strong data-i18n="pane3d">3D 模型預覽（WebGL）</strong>
+            <span id="pane3dHint" data-i18n="pane3dHint">拖曳旋轉 · 滾輪縮放 · 紅線 = UV 接縫 / 語意邊界</span>
+          </div>
+          <div class="canvas-wrap" id="wrap3d">
+            <canvas id="canvas3d"></canvas>
+            <div class="loading-overlay" id="loadingOverlay">
+              <div class="spinner"></div>
+              <div class="prog-box">
+                <div id="loadingText" data-i18n="working">正在執行語意分件＋展開 UV…</div>
+                <div class="prog-track"><div class="prog-fill" id="progFill"></div></div>
+                <div class="prog-sub" id="progSub">Preparing WebGPU / WASM…</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="pane">
+          <div class="pane-head">
+            <strong id="paneUvTitle" data-i18n="paneUv">2D UV 圖集展開結果（0..1 空間）</strong>
+            <span data-i18n="paneUvHint">同色區塊 = 同一張 UV 島嶼</span>
+          </div>
+          <div class="canvas-wrap" id="wrapUv">
+            <canvas id="canvasUv"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div class="compare-strip" id="compareStrip">
+        <span id="compareSummary">Semantic vs Pure Geometric Foil</span>
+        <div class="btn-row">
+          <span class="compare-badge good" id="cmpSemBadge">語意引導 Leakage: 0.0%</span>
+          <span class="compare-badge warn" id="cmpBaseBadge">純幾何 Leakage: —</span>
+        </div>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat">
+          <div class="stat-k" data-i18n="stParts">AI 語意部位 / 強制縫線</div>
+          <div class="stat-v cyan" id="valParts">—</div>
+        </div>
+        <div class="stat">
+          <div class="stat-k" data-i18n="stCharts">UV 島嶼數 (語意 / 純幾何)</div>
+          <div class="stat-v cyan" id="valCharts">—</div>
+        </div>
+        <div class="stat">
+          <div class="stat-k" data-i18n="stCov">圖集空間利用率</div>
+          <div class="stat-v good" id="valCov">—</div>
+        </div>
+        <div class="stat">
+          <div class="stat-k" data-i18n="stLeak">跨部位漏色面 (目標 0%)</div>
+          <div class="stat-v good" id="valLeak">—</div>
+        </div>
+        <div class="stat">
+          <div class="stat-k" data-i18n="stTime">總耗時 (DINO + foil)</div>
+          <div class="stat-v" id="valTime">—</div>
+        </div>
+        <div class="stat">
+          <div class="stat-k" data-i18n="stFaces">焊接後三角面數 / 翻轉</div>
+          <div class="stat-v" id="valFaces">—</div>
+        </div>
+      </div>
+
+      <details class="adv-details">
+        <summary data-i18n="advTitle">進階 AI 分件與 UV 參數（選填，一般使用者可直接用預設值）</summary>
+        <div class="adv-grid">
+          <div class="ctrl">
+            <label><span data-i18n="lblParts">目標語意部位數 (K)</span><strong id="kPartsLbl">10</strong></label>
+            <input type="range" id="kPartsRange" min="4" max="16" step="1" value="10" />
+          </div>
+          <div class="ctrl">
+            <label><span data-i18n="lblGeo">3D 幾何連續權重</span><strong id="geoLbl">0.55</strong></label>
+            <input type="range" id="geoRange" min="0.1" max="1.2" step="0.05" value="0.55" />
+          </div>
+          <div class="ctrl">
+            <label><span data-i18n="lblRes">目標貼圖解析度</span><strong id="resLbl">1024</strong></label>
+            <select id="resSelect">
+              <option value="512">512 px</option>
+              <option value="1024" selected>1024 px</option>
+              <option value="2048">2048 px</option>
+            </select>
+          </div>
+          <div class="ctrl">
+            <label><span data-i18n="lblMargin">島嶼間距 (px)</span><strong id="marginLbl">4 px</strong></label>
+            <input type="range" id="marginRange" min="2" max="16" step="1" value="4" />
+          </div>
+          <div class="ctrl">
+            <label><span data-i18n="lblSd">拉伸上限 (sdLimit)</span><strong id="sdLbl">4.2</strong></label>
+            <input type="range" id="sdRange" min="2.0" max="8.0" step="0.2" value="4.2" />
+          </div>
+          <div class="ctrl">
+            <label class="chk"><input type="checkbox" id="fastChk" /> <span data-i18n="lblFast">快速模式 (fast)</span></label>
+            <label class="chk"><input type="checkbox" id="baselineChk" checked /> <span data-i18n="lblBaseline">同步跑純幾何 foil 對照</span></label>
+            <button type="button" class="primary" id="rerunBtn" data-i18n="btnRerun">重新分析並拆 UV</button>
+          </div>
+        </div>
+      </details>
+
+      <div class="dl-bar">
+        <span class="status-msg" id="statusMsg">Initializing WebAssembly & WebGPU AI…</span>
+        <div class="btn-row">
+          <button type="button" class="primary" id="dlGlbBtn" disabled data-i18n="dlGlb">下載語意 UV .glb</button>
+          <button type="button" class="emerald" id="dlColoredGlbBtn" disabled data-i18n="dlColoredGlb">下載一島一色 .glb</button>
+          <button type="button" id="dlObjBtn" disabled data-i18n="dlObj">下載 .obj</button>
+          <button type="button" id="dlPngBtn" disabled data-i18n="dlPng">下載 UV 佈局圖 .png</button>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <span data-i18n="footerNote">純靜態網頁 · 支援 GitHub Pages / Vercel 一鍵部署（DINOv2-reg-small WebGPU + foil WASM）</span>
+      <span>Engine: <a href="https://github.com/codepawl/foil" target="_blank" rel="noopener">codepawl/foil</a> (MIT) + Transformers.js · Samples: CC0</span>
+    </footer>
+  </main>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
